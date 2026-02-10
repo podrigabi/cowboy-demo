@@ -49,6 +49,7 @@ init_dispatch(_) ->
 			charset_in_content_types_provided_implicit_h, []},
 		{"/charset_in_content_types_provided_implicit_no_callback",
 			charset_in_content_types_provided_implicit_no_callback_h, []},
+		{"/conditional", conditional_h, []},
 		{"/content_types_accepted", content_types_accepted_h, []},
 		{"/content_types_provided", content_types_provided_h, []},
 		{"/delete_resource", delete_resource_h, []},
@@ -56,6 +57,7 @@ init_dispatch(_) ->
 		{"/expires", expires_h, []},
 		{"/generate_etag", generate_etag_h, []},
 		{"/if_range", if_range_h, []},
+		{"/languages_provided", languages_provided_h, []},
 		{"/last_modified", last_modified_h, []},
 		{"/provide_callback_missing", provide_callback_missing_h, []},
 		{"/provide_range_callback", provide_range_callback_h, []},
@@ -322,6 +324,89 @@ charsets_provided_empty_noheader(Config) ->
 		{<<"accept-encoding">>, <<"gzip">>}
 	]),
 	{response, _, 406, _} = gun:await(ConnPid, Ref),
+	ok.
+
+%% languages_provided content negotiation tests
+
+languages_provided_match(Config) ->
+	doc("When the accept-language header matches one of the languages provided, "
+		"that language is selected and returned in the content-language header."),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-language">>, <<"fr">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 200, Headers} = gun:await(ConnPid, Ref),
+	{_, <<"fr">>} = lists:keyfind(<<"content-language">>, 1, Headers),
+	ok.
+
+languages_provided_quality(Config) ->
+	doc("When the accept-language header contains multiple languages with quality values, "
+		"the language with the highest quality that matches is selected."),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-language">>, <<"en;q=0.5, fr;q=0.9, de;q=0.3">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 200, Headers} = gun:await(ConnPid, Ref),
+	%% fr has highest quality (0.9)
+	{_, <<"fr">>} = lists:keyfind(<<"content-language">>, 1, Headers),
+	ok.
+
+languages_provided_wildcard(Config) ->
+	doc("When the accept-language header contains *, the first language in "
+		"the list provided by the resource is selected."),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-language">>, <<"*">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 200, Headers} = gun:await(ConnPid, Ref),
+	%% First language in list is 'en'
+	{_, <<"en">>} = lists:keyfind(<<"content-language">>, 1, Headers),
+	ok.
+
+languages_provided_prefix_match(Config) ->
+	doc("A language-range matches a language-tag if it exactly equals a prefix "
+		"of the tag such that the first tag character following the prefix is '-'. (RFC7231 5.3.5)"),
+	ConnPid = gun_open(Config),
+	%% Handler provides "en", "fr", "de"
+	%% But if handler provided "en-US", "en" would match it
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-language">>, <<"en">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 200, Headers} = gun:await(ConnPid, Ref),
+	{_, <<"en">>} = lists:keyfind(<<"content-language">>, 1, Headers),
+	ok.
+
+languages_provided_nomatch(Config) ->
+	doc("When no language from accept-language matches any language provided, "
+		"a 406 not acceptable response is sent."),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-language">>, <<"ja">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 406, _} = gun:await(ConnPid, Ref),
+	ok.
+
+languages_provided_noheader(Config) ->
+	doc("When the accept-language header is not sent, the first language "
+		"in the list provided by the resource is selected."),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/languages_provided", [
+		{<<"accept">>, <<"text/plain">>},
+		{<<"accept-encoding">>, <<"gzip">>}
+	]),
+	{response, _, 200, Headers} = gun:await(ConnPid, Ref),
+	%% First language in list is 'en'
+	{_, <<"en">>} = lists:keyfind(<<"content-language">>, 1, Headers),
 	ok.
 
 content_type_invalid(Config) ->
@@ -671,6 +756,97 @@ do_maybe_h3_error({error, {stream_error, {stream_error, h3_internal_error, _}}})
 	{response, fin, 500, []};
 do_maybe_h3_error(Result) ->
 	Result.
+
+%% if-match conditional requests tests
+
+if_match_matches(Config) ->
+	doc("When the if-match header matches the resource etag, "
+		"a 200 OK response is returned. (RFC7232 3.1)"),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-match">>, <<"\"conditional-etag-value\"">>}
+	]),
+	{response, _, 200, _} = gun:await(ConnPid, Ref),
+	ok.
+
+if_match_not_matches(Config) ->
+	doc("When the if-match header does not match the resource etag, "
+		"a 412 Precondition Failed response is returned. (RFC7232 3.1)"),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-match">>, <<"\"different-etag-value\"">>}
+	]),
+	{response, _, 412, _} = gun:await(ConnPid, Ref),
+	ok.
+
+if_match_wildcard(Config) ->
+	doc("When the if-match header contains *, and the resource exists, "
+		"a 200 OK response is returned. (RFC7232 3.1)"),
+	ConnPid = gun_open(Config),
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-match">>, <<"*">>}
+	]),
+	{response, _, 200, _} = gun:await(ConnPid, Ref),
+	ok.
+
+%% if-modified-since conditional requests tests
+
+if_modified_since_modified(Config) ->
+	doc("When the if-modified-since header contains a date before "
+		"the resource's last-modified date, a 200 OK response is returned. (RFC7232 3.3)"),
+	ConnPid = gun_open(Config),
+	%% Resource last-modified: Wed, 15 Jan 2025 12:00:00 GMT
+	%% Sending if-modified-since: Tue, 14 Jan 2025 12:00:00 GMT (one day before)
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-modified-since">>, <<"Tue, 14 Jan 2025 12:00:00 GMT">>}
+	]),
+	{response, _, 200, _} = gun:await(ConnPid, Ref),
+	ok.
+
+if_modified_since_not_modified(Config) ->
+	doc("When the if-modified-since header contains a date equal to or after "
+		"the resource's last-modified date, a 304 Not Modified response is returned. (RFC7232 3.3)"),
+	ConnPid = gun_open(Config),
+	%% Resource last-modified: Wed, 15 Jan 2025 12:00:00 GMT
+	%% Sending if-modified-since: Wed, 15 Jan 2025 12:00:00 GMT (same date)
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-modified-since">>, <<"Wed, 15 Jan 2025 12:00:00 GMT">>}
+	]),
+	{response, _, 304, _} = gun:await(ConnPid, Ref),
+	ok.
+
+%% if-unmodified-since conditional requests tests
+
+if_unmodified_since_unmodified(Config) ->
+	doc("When the if-unmodified-since header contains a date equal to or after "
+		"the resource's last-modified date, a 200 OK response is returned. (RFC7232 3.4)"),
+	ConnPid = gun_open(Config),
+	%% Resource last-modified: Wed, 15 Jan 2025 12:00:00 GMT
+	%% Sending if-unmodified-since: Thu, 16 Jan 2025 12:00:00 GMT (one day after)
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-unmodified-since">>, <<"Thu, 16 Jan 2025 12:00:00 GMT">>}
+	]),
+	{response, _, 200, _} = gun:await(ConnPid, Ref),
+	ok.
+
+if_unmodified_since_modified(Config) ->
+	doc("When the if-unmodified-since header contains a date before "
+		"the resource's last-modified date, a 412 Precondition Failed response is returned. (RFC7232 3.4)"),
+	ConnPid = gun_open(Config),
+	%% Resource last-modified: Wed, 15 Jan 2025 12:00:00 GMT
+	%% Sending if-unmodified-since: Tue, 14 Jan 2025 12:00:00 GMT (one day before)
+	Ref = gun:get(ConnPid, "/conditional", [
+		{<<"accept-encoding">>, <<"gzip">>},
+		{<<"if-unmodified-since">>, <<"Tue, 14 Jan 2025 12:00:00 GMT">>}
+	]),
+	{response, _, 412, _} = gun:await(ConnPid, Ref),
+	ok.
 
 if_range_etag_equal(Config) ->
 	doc("When the if-range header matches, a 206 partial content "
